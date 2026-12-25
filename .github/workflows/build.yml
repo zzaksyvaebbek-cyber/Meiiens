@@ -1,0 +1,56 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/chess/helper
+          cp index.html app/src/main/assets/
+          cd app/src/main/assets
+          CDN=https://cdnjs.cloudflare.com/ajax/libs
+          curl -fsSLO $CDN/chess.js/0.10.3/chess.min.js
+          curl -fsSLO $CDN/stockfish.js/10.0.2/stockfish.js
+          sed -i "s#$CDN/chess.js/0.10.3/##; s#$CDN/stockfish.js/10.0.2/##" index.html
+          cd "$GITHUB_WORKSPACE"
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'chess.helper'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'chess.helper'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Шахматный помощник"
+                android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
