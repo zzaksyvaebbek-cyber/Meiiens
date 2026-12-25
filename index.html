@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Шахматный помощник</title>
+<meta name="claude:search" content="Шахматная доска, которая показывает лучший ход с помощью движка Stockfish. Ходы вводятся касанием, можно отменить ход, перевернуть доску или вставить позицию FEN. Анализ шахмат, подсказка хода, chess best move.">
+<style>
+:root{--bg:#f4f1ea;--fg:#1f1d1a;--card:#fff;--l:#ecdcb9;--d:#a87a54;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#181715;--fg:#eee9df;--card:#26241f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#181715;--fg:#eee9df;--card:#26241f;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:12px}
+h1{font-size:20px;margin:0 0 8px}
+#b{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;touch-action:manipulation}
+.s{display:flex;align-items:center;justify-content:center;font-size:min(10vw,44px);line-height:1;cursor:pointer;background:var(--l);min-width:0;min-height:0;overflow:hidden}
+.s.d{background:var(--d)}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}
+.k{color:#111}
+.s.sel{box-shadow:inset 0 0 0 4px #2f6fd6}
+.s.to{box-shadow:inset 0 0 0 3px #2f6fd688}
+.s.best{background:#6fbf5a}
+#out{background:var(--card);border-radius:10px;padding:12px;margin:10px 0;min-height:52px}
+.row{display:flex;gap:8px;margin-bottom:8px}
+button,select,input{font:inherit;color:var(--fg);background:var(--card);border:1px solid #8886;border-radius:8px;padding:10px;flex:1;min-width:0}
+</style>
+</head>
+<body>
+<main>
+<h1>♞ Шахматный помощник</h1>
+<div id="b"></div>
+<div id="out" aria-live="polite">Загружаю движок…</div>
+<div class="row"><button id="go">Сделать лучший ход</button></div>
+<div class="row"><button id="undo">Отменить</button><button id="flip">Перевернуть</button><button id="new">Заново</button></div>
+<div class="row"><select id="time" aria-label="Время на анализ"><option value="700">Быстро</option><option value="2000" selected>Нормально</option><option value="5000">Глубоко</option></select></div>
+<div class="row"><input id="fen" placeholder="Позиция FEN"><button id="load" style="flex:0 0 auto">Загрузить</button></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const SF="https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js";
+const $=id=>document.getElementById(id);
+const G=new Chess(), P={p:"♟",n:"♞",b:"♝",r:"♜",q:"♛",k:"♚"}, N={p:"пешка",n:"конь",b:"слон",r:"ладья",q:"ферзь",k:"король"};
+let engine,ready=false,busy=false,again=false,best=null,sel=null,flip=false,score="",timer;
+
+function draw(){
+  $("b").innerHTML="";
+  const to=sel?G.moves({square:sel,verbose:true}).map(m=>m.to):[];
+  for(let i=0;i<64;i++){
+    const j=flip?63-i:i, f=j%8, r=8-Math.floor(j/8), sq="abcdefgh"[f]+r, p=G.get(sq);
+    const e=document.createElement("div");
+    e.className="s"+((f+r)%2?" d":"")+(sq===sel?" sel":"")+(to.includes(sq)?" to":"")+(best&&(best.slice(0,2)===sq||best.slice(2,4)===sq)?" best":"");
+    if(p){const s=document.createElement("span");s.className=p.color==="w"?"w":"k";s.textContent=P[p.type]+"\uFE0E";e.appendChild(s)}
+    e.onclick=()=>tap(sq);
+    $("b").appendChild(e);
+  }
+}
+function tap(sq){
+  const p=G.get(sq);
+  if(sel&&G.moves({square:sel,verbose:true}).some(m=>m.to===sq)){G.move({from:sel,to:sq,promotion:"q"});sel=null;analyze();return}
+  sel=p&&p.color===G.turn()?sq:null;draw();
+}
+function analyze(){
+  best=null;score="";draw();
+  if(G.game_over()){$("out").textContent=G.in_checkmate()?"Мат!":"Ничья.";if(busy)engine.postMessage("stop");again=false;return}
+  if(!ready)return;
+  $("out").textContent="Думаю…";
+  if(busy){again=true;engine.postMessage("stop");return}
+  busy=true;
+  engine.postMessage("position fen "+G.fen());
+  engine.postMessage("go movetime "+$("time").value);
+}
+function line(e){
+  const t=String(e&&e.data!==undefined?e.data:e);
+  if(t==="uciok"){ready=true;clearTimeout(timer);analyze();return}
+  const s=t.match(/score (cp|mate) (-?\d+)/);
+  if(s){const v=+s[2];score=s[1]==="mate"?(v>0?"есть мат в "+v:"грозит мат в "+-v):"оценка "+(v>0?"+":"")+(v/100).toFixed(1)}
+  if(t.startsWith("bestmove")){
+    busy=false;
+    if(again){again=false;analyze();return}
+    if(G.game_over())return;
+    best=t.split(" ")[1];
+    const p=G.get(best.slice(0,2));if(!p)return;
+    $("out").textContent=(G.turn()==="w"?"Ход белых: ":"Ход чёрных: ")+N[p.type]+" "+best.slice(0,2)+" → "+best.slice(2,4)+(best[4]?" (превращение: "+N[best[4]]+")":"")+(score?" · "+score:"");
+    draw();
+  }
+}
+function fail(){$("out").textContent="Движок не загрузился. Проверь интернет и обнови страницу."}
+function fallback(){
+  if(ready)return;
+  if(engine&&engine.terminate)engine.terminate();
+  const s=document.createElement("script");s.src=SF;
+  s.onload=()=>{engine=STOCKFISH();engine.onmessage=line;engine.postMessage("uci")};
+  s.onerror=fail;document.body.appendChild(s);
+  timer=setTimeout(fail,15000);
+}
+try{
+  engine=new Worker(SF.startsWith("http")?URL.createObjectURL(new Blob(['importScripts("'+SF+'")'],{type:"text/javascript"})):SF);
+  engine.onmessage=line;
+  engine.onerror=()=>{clearTimeout(timer);fallback()};
+  engine.postMessage("uci");
+  timer=setTimeout(fallback,8000);
+}catch(e){fallback()}
+
+$("go").onclick=()=>{if(best&&!busy){G.move({from:best.slice(0,2),to:best.slice(2,4),promotion:best[4]||"q"});sel=null;analyze()}};
+$("undo").onclick=()=>{G.undo();sel=null;analyze()};
+$("flip").onclick=()=>{flip=!flip;draw()};
+$("new").onclick=()=>{G.reset();sel=null;analyze()};
+$("time").onchange=analyze;
+$("load").onclick=()=>{const f=$("fen").value.trim();if(G.validate_fen(f).valid){G.load(f);sel=null;analyze()}else $("out").textContent="Неверный FEN."};
+draw();
+</script>
+</body>
+</html>
